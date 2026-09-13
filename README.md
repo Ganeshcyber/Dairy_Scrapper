@@ -57,7 +57,7 @@ npm install        # also downloads the Chromium build Playwright needs
 
 ## Run
 ```bash
-npm start          # open http://localhost:3000
+npm start          # open http://localhost:3100
 ```
 `PORT=8080 npm start` to change the port.
 

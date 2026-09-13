@@ -2,3 +2,10 @@ node_modules/
 __MACOSX/
 *.log
 .env
+
+# Python port
+.venv/
+__pycache__/
+*.pyc
+profiles/
+server_py.log

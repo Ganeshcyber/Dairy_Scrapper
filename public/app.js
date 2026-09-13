@@ -4,6 +4,14 @@ const columns = document.getElementById('columns');
 const statusEl = document.getElementById('status');
 const bestEl = document.getElementById('best');
 const button = form.querySelector('button');
+const locInput = document.getElementById('location-input');
+const locMenu  = document.getElementById('location-menu');
+const locBox   = document.getElementById('loc-box');
+
+// Current delivery location. `key` is a preset name OR "lat,lng" from the
+// geocoder; `label` is what the user sees and what the server names the
+// saved profile with.
+let currentLoc = { key: 'bengaluru', label: 'Bengaluru', pin: '560001' };
 
 const STORES = ['Zepto', 'Blinkit', 'BigBasket', 'Instamart'];
 const MONO = { Zepto: 'Z', Blinkit: 'B', BigBasket: 'b', Instamart: 'I' };
@@ -37,6 +45,16 @@ function itemHTML(p, isCheapest, key) {
     </a>`;
 }
 
+// Honest per-store location badge. A store that ignores the requested city
+// says so, instead of letting the header imply the prices are local.
+function locBadgeHTML(store) {
+  const l = store.location;
+  if (!l) return '';
+  const cls = l.applied ? 'loc-ok' : 'loc-warn';
+  const icon = l.applied ? '📍' : '⚠️';
+  return `<div class="col-loc ${cls}" title="${esc(l.detail)}">${icon} ${esc(l.detail)}</div>`;
+}
+
 function columnHTML(store) {
   let body;
   if (!store.ok) {
@@ -57,6 +75,7 @@ function columnHTML(store) {
         <span class="nm">${esc(store.label)}</span>
         <span class="cnt">${store.ok ? store.count + ' items' : 'error'}</span>
       </div>
+      ${locBadgeHTML(store)}
       <div class="col-body">${body}</div>
     </div>`;
 }
@@ -115,7 +134,10 @@ async function compare(query) {
   button.disabled = true; input.disabled = true;
 
   try {
-    const res = await fetch(`/api/compare?query=${encodeURIComponent(query)}`);
+    const res = await fetch(`/api/compare?query=${encodeURIComponent(query)}`
+      + `&loc=${encodeURIComponent(currentLoc.key)}`
+      + `&label=${encodeURIComponent(currentLoc.label)}`
+      + `&pin=${encodeURIComponent(currentLoc.pin || '')}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
 
@@ -125,7 +147,12 @@ async function compare(query) {
     const total = data.stores.reduce((n, s) => n + s.count, 0);
     const ok = data.stores.filter((s) => s.ok).length;
     const when = new Date(data.scrapedAt).toLocaleTimeString();
-    statusEl.innerHTML = `<span class="dot"></span>${total} products · ${ok}/${STORES.length} stores · “${esc(data.query)}” · ${data.cached ? 'cached' : 'live'} at ${when}`;
+    const L = data.location || {};
+    const conf = (L.confirmedStores || []).length;
+    const locTxt = L.label
+      ? ` · 📍 ${esc(L.label)} (${conf}/${data.stores.length} stores confirmed)`
+      : '';
+    statusEl.innerHTML = `<span class="dot"></span>${total} products · ${ok}/${STORES.length} stores · “${esc(data.query)}”${locTxt} · ${data.cached ? 'cached' : 'live'} at ${when}`;
   } catch (err) {
     statusEl.textContent = '';
     columns.innerHTML = `<div class="col-note err"><span class="big">⚠️</span>${esc(err.message)}</div>`;
@@ -214,3 +241,93 @@ window.addEventListener('scroll', hidePopover, true);
 
 form.addEventListener('submit', (e) => { e.preventDefault(); const q = input.value.trim(); if (q) compare(q); });
 compare(input.value.trim());
+
+
+/* ---------- location picker: presets + free global search ---------- */
+let PRESETS = [];
+let locTimer = null;
+
+function optHTML(key, label, sub, pin) {
+  return `<div class="loc-opt" data-key="${esc(key)}" data-label="${esc(label)}" data-pin="${esc(pin || '')}">`
+    + `${esc(label)}${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</div>`;
+}
+
+function showPresets() {
+  locMenu.innerHTML = '<div class="grp">Quick picks</div>'
+    + PRESETS.map((l) => optHTML(l.key, l.label, l.pincode || '', l.pincode)).join('')
+    + '<div class="grp">Anywhere else</div>'
+    + '<div class="empty">Type a 6-digit PIN code (500032), or any place name worldwide.</div>';
+  locMenu.hidden = false;
+}
+
+async function searchPlaces(q) {
+  locMenu.innerHTML = '<div class="empty">Searching…</div>';
+  locMenu.hidden = false;
+  try {
+    const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+    const { results } = await r.json();
+    const presetHits = PRESETS.filter((p) => p.label.toLowerCase().includes(q.toLowerCase()));
+    let html = '';
+    if (presetHits.length) {
+      html += '<div class="grp">Quick picks</div>'
+        + presetHits.map((l) => optHTML(l.key, l.label, l.pincode || '', l.pincode)).join('');
+    }
+    if (results.length) {
+      const isPin = /^\s*\d{6}\s*$/.test(q);
+      html += `<div class="grp">${isPin ? 'PIN code' : 'OpenStreetMap'}</div>`
+        + results.map((r2) => optHTML(
+            `${r2.latitude},${r2.longitude}`, r2.label,
+            `${r2.kind || 'place'} · ${r2.latitude.toFixed(3)}, ${r2.longitude.toFixed(3)}`,
+            r2.pincode
+          )).join('');
+    }
+    locMenu.innerHTML = html || '<div class="empty">No place found. Try a city or area name.</div>';
+  } catch {
+    locMenu.innerHTML = '<div class="empty">Place search unavailable.</div>';
+  }
+}
+
+function pickLocation(key, label, pin) {
+  currentLoc = { key, label, pin: pin || '' };
+  locInput.value = label;
+  locMenu.hidden = true;
+  try { localStorage.setItem('pc_loc', JSON.stringify(currentLoc)); } catch {}
+  if (input.value.trim()) compare(input.value.trim());
+}
+
+locMenu.addEventListener('mousedown', (e) => {
+  const o = e.target.closest('.loc-opt');
+  if (o) { e.preventDefault(); pickLocation(o.dataset.key, o.dataset.label, o.dataset.pin); }
+});
+
+locInput.addEventListener('focus', () => { locInput.select(); showPresets(); });
+locInput.addEventListener('input', () => {
+  const q = locInput.value.trim();
+  clearTimeout(locTimer);
+  if (q.length < 3) { showPresets(); return; }
+  // Debounced — Nominatim asks for at most 1 request/second.
+  locTimer = setTimeout(() => searchPlaces(q), 450);
+});
+locInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { locMenu.hidden = true; locInput.blur(); }
+});
+document.addEventListener('mousedown', (e) => {
+  if (!locBox.contains(e.target)) {
+    locMenu.hidden = true;
+    locInput.value = currentLoc.label;   // never leave a half-typed place showing
+  }
+});
+
+async function loadLocations() {
+  try {
+    const r = await fetch('/api/locations');
+    PRESETS = (await r.json()).locations || [];
+  } catch { PRESETS = []; }
+  try {
+    const saved = JSON.parse(localStorage.getItem('pc_loc') || 'null');
+    if (saved && saved.key && saved.label) currentLoc = saved;
+  } catch {}
+  locInput.value = currentLoc.label;
+}
+
+loadLocations();
